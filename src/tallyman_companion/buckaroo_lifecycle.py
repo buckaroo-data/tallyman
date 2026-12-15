@@ -291,6 +291,7 @@ class BuckarooManager:
                 r = self._client.get(f"{self.base_url}/health", timeout=1.0)
                 if r.status_code == 200:
                     health = r.json()
+                    self._refuse_other_buckaroo(health.get("version"))
                     started_at = health.get("started")
                     log.info("buckaroo ready on %s (started=%s)", self.base_url, started_at)
                     # If this Buckaroo started fresh (different start time from
@@ -305,6 +306,25 @@ class BuckarooManager:
 
         self.stop()
         raise BuckarooUnavailable("buckaroo did not respond to /health in time")
+
+    def _refuse_other_buckaroo(self, version: str | None) -> None:
+        """Stop the server and raise ``BuckarooUnavailable`` when it runs another buckaroo than this companion imports.
+
+        The companion runs buckaroo in-process too (diffs, klass validation) and spawns the server from the same venv,
+        so the two agree at startup. The server is spawned again whenever it dies, though, and a venv synced to another
+        buckaroo in between gives the new server a version this companion was not started with.
+        """
+        import buckaroo  # noqa: PLC0415
+
+        if version == buckaroo.__version__:
+            return
+        self.stop()
+        message = (
+            f"the Buckaroo server runs buckaroo {version} but this companion imported buckaroo {buckaroo.__version__}: "
+            "the venv was synced after the companion started. Restart the companion."
+        )
+        log.error(message)
+        raise BuckarooUnavailable(message)
 
     def server_version(self) -> str | None:
         """The version Buckaroo reports on ``/health``, or None when it is not running or does not answer."""

@@ -10,6 +10,18 @@ export type BuckarooVersions = {
   server: string | null;
 };
 
+/**
+ * The sentence for a node_modules whose buckaroo-js-core is not the pinned version, or null when it is the pin.
+ * vite.config.ts runs it before a build, a dev server or a test run: `pnpm install` skipped after a package.json bump
+ * leaves the old renderer in node_modules, and the page would run it with no error anywhere.
+ */
+export function installedRendererProblem(pinned: string, installed: string): string | null {
+  if (installed === pinned) {
+    return null;
+  }
+  return `node_modules has buckaroo-js-core ${installed}, but package.json pins ${pinned}. Run \`pnpm install\` in packages/app.`;
+}
+
 /** One sentence per disagreement between the three versions; empty when they agree. */
 export function buckarooVersionProblems({ pinned, renderer, server }: BuckarooVersions): string[] {
   const problems: string[] = [];

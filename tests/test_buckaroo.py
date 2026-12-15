@@ -14,6 +14,7 @@ Three layers:
 from __future__ import annotations
 
 import gc
+import logging
 import os
 import select
 import tempfile
@@ -27,7 +28,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from tallyman_companion.buckaroo_lifecycle import BuckarooManager
+from tallyman_companion.buckaroo_lifecycle import BuckarooManager, BuckarooUnavailable
 from tallyman_core import entry_dir
 from tallyman_core.paths import entry_stat_cache_dir, entry_view_build_dir
 from tallyman_xorq import build_and_persist
@@ -617,14 +618,15 @@ def test_unit_ensure_session_posts_a_build_over_files_that_exist_on_a_cold_cache
 # unit: the descriptors start() leaves, with a stand-in Buckaroo
 # ---------------------------------------------------------------------------
 
-# What ``python -m buckaroo.server`` does that start() relies on: the port handshake, a /health that answers, and an
-# exit when stdin closes (``--stdio-control``). It starts in milliseconds, so the fast suite runs start() for real.
+# What ``python -m buckaroo.server`` does that start() relies on: the port handshake, a /health that answers with the
+# server's version, and an exit when stdin closes (``--stdio-control``). It starts in milliseconds, so the fast suite
+# runs start() for real. It reports the version in ``FAKE_BUCKAROO_VERSION``.
 _FAKE_BUCKAROO_SERVER = """\
-import http.server, json, sys, threading
+import http.server, json, os, sys, threading
 
 class Health(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps({"started": 1.0}).encode()
+        body = json.dumps({"started": 1.0, "version": os.environ["FAKE_BUCKAROO_VERSION"]}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -642,12 +644,19 @@ sys.stdin.read()
 
 @pytest.fixture
 def fake_buckaroo(tmp_path: Path, monkeypatch) -> None:
-    """Make ``python -m buckaroo.server`` in a child run ``_FAKE_BUCKAROO_SERVER`` (this process keeps the real one)."""
+    """Make ``python -m buckaroo.server`` in a child run ``_FAKE_BUCKAROO_SERVER`` (this process keeps the real one).
+
+    The stand-in reports the buckaroo this process imports, as a server spawned from the companion's venv does; a test
+    sets ``FAKE_BUCKAROO_VERSION`` to play a server from another one.
+    """
+    import buckaroo  # noqa: PLC0415
+
     pkg = tmp_path / "fake_buckaroo" / "buckaroo"
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("")
     (pkg / "server.py").write_text(_FAKE_BUCKAROO_SERVER)
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(pkg.parent), os.environ.get("PYTHONPATH")])))
+    monkeypatch.setenv("FAKE_BUCKAROO_VERSION", buckaroo.__version__)
 
 
 def test_unit_buckaroo_inherits_no_descriptor_of_the_companion(fake_buckaroo):
@@ -689,6 +698,29 @@ def test_unit_start_closes_its_own_handle_on_the_log_file(fake_buckaroo, tmp_pat
         mgr.stop()
     unclosed = [str(w.message) for w in caught if "buckaroo.log" in str(w.message)]
     assert not unclosed, unclosed
+
+
+def test_unit_start_refuses_a_buckaroo_server_of_another_version(fake_buckaroo, monkeypatch, caplog):
+    """A server on another buckaroo than the companion imports is stopped and refused, with both versions named.
+
+    The companion runs buckaroo in-process (diffs, klass validation) and spawns the server from the same venv, so the
+    two agree at startup. The server is spawned again whenever it dies, and a venv synced to another buckaroo in
+    between (a pull that bumped the pin) gives the new server a version the companion was not started with.
+    """
+    import buckaroo  # noqa: PLC0415
+
+    monkeypatch.setenv("FAKE_BUCKAROO_VERSION", "0.0.1")
+    mgr = BuckarooManager(port=0)
+    try:
+        with caplog.at_level(logging.ERROR, logger="tallyman.buckaroo"):
+            with pytest.raises(BuckarooUnavailable) as refused:
+                mgr.start()
+        assert not mgr.is_running, "the refused server is still running"
+    finally:
+        mgr.stop()
+    assert "0.0.1" in str(refused.value)
+    assert buckaroo.__version__ in str(refused.value)
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [str(refused.value)]
 
 
 # ---------------------------------------------------------------------------

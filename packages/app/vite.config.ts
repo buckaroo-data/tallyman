@@ -1,7 +1,21 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import pkg from "./package.json";
+import { installedRendererProblem } from "./src/buckarooVersions";
+
+// node_modules can lag package.json when `pnpm install` was skipped. A renderer older than the Buckaroo server does not
+// advertise `?caps=stats_update`, so the server computes every summary stat before it sends the first row, with no
+// error anywhere. Refuse to build, serve or test against it.
+const rendererPin: string = pkg.dependencies["buckaroo-js-core"];
+const installedRenderer: string = JSON.parse(
+  readFileSync(new URL("./node_modules/buckaroo-js-core/package.json", import.meta.url), "utf8"),
+).version;
+const rendererProblem = installedRendererProblem(rendererPin, installedRenderer);
+if (rendererProblem) {
+  throw new Error(rendererProblem);
+}
 
 // Bake the git revision into the bundle so the running SPA knows which source it
 // was built from and can flag drift against the companion's /api/version (the
@@ -26,7 +40,7 @@ export default defineConfig({
   define: {
     __APP_GIT_REVISION__: JSON.stringify(gitRevision()),
     // The buckaroo-js-core version package.json pins, so the page can compare it with the renderer it runs.
-    __BUCKAROO_JS_CORE_PIN__: JSON.stringify(pkg.dependencies["buckaroo-js-core"]),
+    __BUCKAROO_JS_CORE_PIN__: JSON.stringify(rendererPin),
   },
   plugins: [react()],
   server: {

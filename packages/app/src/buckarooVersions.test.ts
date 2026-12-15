@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buckarooVersionProblems } from "./buckarooVersions";
+import { buckarooVersionProblems, installedRendererProblem } from "./buckarooVersions";
 
 const agreeing = { pinned: "0.15.10", renderer: "0.15.10", server: "0.15.10" };
 
@@ -30,5 +30,19 @@ describe("buckarooVersionProblems", () => {
   it("flags both when a stale renderer sits next to the pinned server", () => {
     const problems = buckarooVersionProblems({ ...agreeing, renderer: "0.15.6" });
     expect(problems).toHaveLength(2);
+  });
+});
+
+// vite.config.ts runs this against node_modules before a build, a dev server or a test run.
+describe("installedRendererProblem", () => {
+  it("has no problem when node_modules holds the pinned renderer", () => {
+    expect(installedRendererProblem("0.15.10", "0.15.10")).toBeNull();
+  });
+
+  it("names the installed and the pinned version and the fix when node_modules is behind the pin", () => {
+    const problem = installedRendererProblem("0.15.10", "0.15.6");
+    expect(problem).toContain("0.15.6");
+    expect(problem).toContain("0.15.10");
+    expect(problem).toContain("pnpm install");
   });
 });
